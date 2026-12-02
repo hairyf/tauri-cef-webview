@@ -8,7 +8,7 @@ use std::{
 
 use tauri::{webview::Webview, LogicalPosition, LogicalSize, Rect, Runtime, Url};
 
-use crate::{frames::FrameSlot, scripts, Config};
+use crate::{capabilities::Capabilities, frames::FrameSlot, scripts, Config};
 
 /// Mutable observation of a child webview, updated from Tauri and guest events.
 #[derive(Clone, Debug)]
@@ -84,10 +84,11 @@ pub struct Registry<R: Runtime> {
     css_sequence: Arc<AtomicU64>,
     contents_sequence: Arc<AtomicI32>,
     config: Config,
+    capabilities: Capabilities,
 }
 
 impl<R: Runtime> Registry<R> {
-    pub(crate) fn new(config: Config) -> Self {
+    pub(crate) fn new(config: Config, capabilities: Capabilities) -> Self {
         Self {
             webviews: Mutex::new(HashMap::new()),
             states: Mutex::new(HashMap::new()),
@@ -96,11 +97,17 @@ impl<R: Runtime> Registry<R> {
             css_sequence: Arc::new(AtomicU64::new(0)),
             contents_sequence: Arc::new(AtomicI32::new(0)),
             config,
+            capabilities,
         }
     }
 
     pub(crate) fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Frozen capability matrix computed when the plugin was initialized.
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
     }
 
     pub(crate) fn state(&self, label: &str) -> SharedState {

@@ -120,6 +120,102 @@
     return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
   }
 
+  const CAPABILITIES_GLOBAL = '__CEF_WEBVIEW_CAPABILITIES__'
+  const FEATURE_NAMES = [
+    'multipleWindows',
+    'popups',
+    'zoom',
+    'visualZoom',
+    'devtools',
+    'scripts',
+    'preload',
+    'downloads',
+    'storagePartition',
+    'printing',
+    'pdf',
+    'capture',
+    'findInPage',
+    'input',
+    'ipc',
+    'crashReporting',
+  ]
+  const warnings = new Set()
+  let capabilities = null
+
+  function freeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value))
+      return value
+    for (const key of Object.keys(value))
+      freeze(value[key])
+    return Object.freeze(value)
+  }
+
+  function fallbackCapabilities(error) {
+    const detail = `capabilities are unavailable: ${error}`
+    const unsupported = () => ({ status: 'unsupported', source: 'runtime', detail })
+    const features = {}
+    for (const name of FEATURE_NAMES)
+      features[name] = unsupported()
+    return freeze({
+      detected: false,
+      error: String(error || detail),
+      runtime: { name: 'unknown', module: 'unknown', pluginVersion: '', ...unsupported() },
+      platform: { os: 'unknown', arch: 'unknown', ...unsupported() },
+      renderer: { mode: 'unsupported', ...unsupported() },
+      features,
+    })
+  }
+
+  function applyCapabilities(value) {
+    capabilities = freeze(value)
+    if (capabilities && capabilities.detected && capabilities.renderer && capabilities.renderer.status === 'degraded')
+      warnOnce('renderer-degraded', `[cef-webview] ${capabilities.renderer.detail}`)
+    return capabilities
+  }
+
+  const injected = window[CAPABILITIES_GLOBAL]
+  if (injected && typeof injected === 'object')
+    applyCapabilities(injected)
+
+  let capabilitiesPromise = null
+
+  function detect() {
+    if (capabilities)
+      return Promise.resolve(capabilities)
+    if (!capabilitiesPromise) {
+      capabilitiesPromise = invoke('capabilities').then(
+        (value) => {
+          window[CAPABILITIES_GLOBAL] = applyCapabilities(value)
+          return capabilities
+        },
+        (error) => {
+          capabilities = fallbackCapabilities(error)
+          return capabilities
+        },
+      )
+    }
+    return capabilitiesPromise
+  }
+
+  function feature(name) {
+    return capabilities && capabilities.features ? capabilities.features[name] : null
+  }
+
+  function warnOnce(key, message) {
+    if (warnings.has(key))
+      return
+    warnings.add(key)
+    console.warn(message)
+  }
+
+  function featureUnavailable(name) {
+    const value = feature(name)
+    if (!value || value.status !== 'unsupported')
+      return false
+    warnOnce(`unsupported:${name}`, `[cef-webview] ${name} is not supported: ${value.detail}`)
+    return true
+  }
+
   function nearlyEqual(a, b) {
     return (
       Math.abs(a.x - b.x) < 0.5
@@ -225,6 +321,13 @@
       this.composing = false
       this.point = { x: 0, y: 0 }
 
+      if (capabilities && capabilities.detected) {
+        if (capabilities.platform.status === 'unsupported')
+          throw new Error(`<webview> is not supported on ${capabilities.platform.os}/${capabilities.platform.arch}: ${capabilities.platform.detail}`)
+        if (capabilities.renderer.mode === 'unsupported')
+          throw new Error(`<webview> cannot be created: ${capabilities.renderer.detail}`)
+      }
+
       const src = element.getAttribute('src')
       if (!src)
         throw new Error('<webview> requires a `src` attribute')
@@ -316,7 +419,9 @@
     }
 
     fire(method, args) {
-      this.call(method, args).catch(noop)
+      this.call(method, args).catch((error) => {
+        warnOnce(`${this.label}:${method}:${error}`, `[cef-webview] ${method} failed: ${error}`)
+      })
     }
 
     loadURL(url, options) {
@@ -354,6 +459,27 @@
       this.fire('closeDevTools')
     }
 
+    downloadURL(url, options) {
+      let next = options || null
+      if (next && next.headers) {
+        next = { ...next }
+        delete next.headers
+        warnOnce(
+          `download-headers:${this.label}`,
+          '[cef-webview] downloadURL options.headers is not supported by the CEF runtime; downloading without them',
+        )
+      }
+      return this.call('downloadURL', { url, options: next }).then(noop)
+    }
+
+    setVisualZoomLevelLimits(min, max) {
+      if (featureUnavailable('visualZoom'))
+        return Promise.resolve()
+      return this.call('setVisualZoomLevelLimits', { min, max }).catch((error) => {
+        warnOnce(`visual-zoom:${this.label}`, `[cef-webview] setVisualZoomLevelLimits failed: ${error}`)
+      })
+    }
+
     setAudioMuted(muted) {
       this.state.audioMuted = muted
       this.fire('setAudioMuted', { muted })
@@ -367,6 +493,18 @@
       const requestId = ++this.findSequence
       this.fire('findInPage', { requestId, text, options: options || {} })
       return requestId
+    }
+
+    print(options) {
+      if (options && Object.keys(options).length)
+        warnOnce('print-options', '[cef-webview] print options are not supported by the CEF runtime; opening the print dialog with defaults')
+      return this.call('print', { options: null })
+    }
+
+    stopFindInPage(action) {
+      if (action !== 'clearSelection')
+        warnOnce(`stop-find:${action}`, `[cef-webview] stopFindInPage('${action}') is not supported; only 'clearSelection' is implemented`)
+      this.fire('stopFindInPage', { action })
     }
 
     setZoomFactor(factor) {
@@ -432,6 +570,10 @@
           `[cef-webview] the \`${name}\` attribute is not supported by the CEF runtime and is ignored`,
         )
       }
+      const preload = this.element.getAttribute('preload')
+      const capability = feature('preload')
+      if (preload && capability && capability.status !== 'supported')
+        warnOnce(`preload:${capability.status}`, `[cef-webview] the \`preload\` attribute: ${capability.detail}`)
     }
 
     applyState(state) {
@@ -731,6 +873,8 @@
     Object.defineProperties(element, {
       label: { get: () => label, configurable: true },
       ready: { get: () => controller.ready, configurable: true },
+      capabilities: { get: () => capabilities, configurable: true, enumerable: true },
+      detect: { value: () => detect(), configurable: true },
       src: {
         configurable: true,
         enumerable: true,
@@ -754,7 +898,7 @@
       defineAttribute(element, controller, name, false)
 
     element.loadURL = (url, options) => controller.loadURL(url, options)
-    element.downloadURL = (url, options) => controller.fire('downloadURL', { url, options: options || null })
+    element.downloadURL = (url, options) => controller.downloadURL(url, options)
     element.getURL = () => state().url
     element.getTitle = () => state().title
     element.isLoading = () => state().loading
@@ -775,7 +919,11 @@
     element.goForward = () => controller.fire('goForward')
     element.goToIndex = index => controller.fire('goToIndex', { index })
     element.goToOffset = offset => controller.fire('goToOffset', { offset })
-    element.isCrashed = () => state().crashed
+    element.isCrashed = () => {
+      if (featureUnavailable('crashReporting'))
+        return false
+      return state().crashed
+    }
     element.setUserAgent = userAgent => controller.setUserAgent(userAgent)
     element.getUserAgent = () => state().userAgent
     element.insertCSS = css => controller.call('insertCSS', { css })
@@ -784,7 +932,13 @@
     element.openDevTools = () => controller.openDevTools()
     element.closeDevTools = () => controller.closeDevTools()
     element.isDevToolsOpened = () => controller.devToolsOpen
-    element.isDevToolsFocused = () => false
+    element.isDevToolsFocused = () => {
+      warnOnce(
+        'devtools-focused',
+        '[cef-webview] isDevToolsFocused() always returns false: the CEF runtime does not report devtools focus',
+      )
+      return false
+    }
     element.inspectElement = (x, y) => {
       controller.devToolsOpen = true
       controller.fire('inspectElement', { x, y })
@@ -813,8 +967,8 @@
     element.insertText = text => controller.edit('insertText', text)
 
     element.findInPage = (text, options) => controller.findInPage(text, options)
-    element.stopFindInPage = action => controller.fire('stopFindInPage', { action })
-    element.print = options => controller.call('print', { options: options || null })
+    element.stopFindInPage = action => controller.stopFindInPage(action)
+    element.print = options => controller.print(options)
     element.printToPDF = options => controller.call('printToPDF', { options: options || null })
     element.capturePage = rect => controller.call('capturePage', { rect: rect || null })
     element.send = (channel, ...args) => controller.call('send', { channel, args })
@@ -824,7 +978,7 @@
     element.setZoomLevel = (level, scale) => controller.setZoomLevel(level, scale)
     element.getZoomFactor = () => state().zoomFactor
     element.getZoomLevel = () => state().zoomLevel
-    element.setVisualZoomLevelLimits = (min, max) => controller.call('setVisualZoomLevelLimits', { min, max })
+    element.setVisualZoomLevelLimits = (min, max) => controller.setVisualZoomLevelLimits(min, max)
     element.showDefinitionForSelection = () => controller.fire('showDefinitionForSelection')
     element.getWebContentsId = () => controller.getWebContentsId()
 

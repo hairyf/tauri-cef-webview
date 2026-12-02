@@ -1,6 +1,7 @@
 //! Embed native child webviews in a Tauri application and control them from
 //! the frontend with a plain `<webview>` element.
 
+mod capabilities;
 mod commands;
 mod frames;
 #[cfg(feature = "offscreen")]
@@ -8,6 +9,10 @@ mod offscreen;
 mod registry;
 mod scripts;
 
+pub use capabilities::{
+    Capabilities, Capability, Features, PlatformInfo, RendererInfo, RendererMode, RuntimeInfo,
+    Source, Status,
+};
 pub use registry::{CefWebview, Registry};
 
 use tauri::{
@@ -30,7 +35,7 @@ pub struct Config {
     /// Create child webviews off-screen and paint them into the host page.
     ///
     /// Requires `runtime(cef_runtime())` from this crate and the `offscreen`
-    /// feature; falls back to native child webviews otherwise.
+    /// feature; falls back to a native child view when the feature is absent.
     pub offscreen: bool,
 }
 
@@ -61,8 +66,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 
 /// Initializes the plugin with a custom configuration.
 pub fn init_with<R: Runtime>(config: Config) -> TauriPlugin<R> {
+    let capabilities = capabilities::detect(&config);
+    let runtime = format!(
+        "{}\n{}",
+        capabilities::initialization_script(&capabilities),
+        HOST_RUNTIME
+    );
     PluginBuilder::new("cef-webview")
-        .initialization_script(HOST_RUNTIME)
+        .initialization_script(runtime)
         .invoke_handler(tauri::generate_handler![
             commands::create,
             commands::set_rect,
@@ -75,10 +86,11 @@ pub fn init_with<R: Runtime>(config: Config) -> TauriPlugin<R> {
             commands::reload,
             commands::open_devtools,
             commands::call,
+            commands::capabilities,
             commands::frame,
         ])
         .setup(move |app, _api| {
-            app.manage(Registry::<R>::new(config));
+            app.manage(Registry::<R>::new(config, capabilities));
             Ok(())
         })
         .build()

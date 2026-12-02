@@ -28,6 +28,20 @@ The element occupies its normal place in the document layout. The page itself is
 
 Compatibility aliases: `navigate()` (`loadURL`), `eval()` (`executeJavaScript`), `openDevtools()` (`openDevTools`).
 
+## Capability detection
+
+The plugin detects the platform and its compiled capabilities once, at application startup, before any page script runs. The result is frozen: a running `<webview>` never re-probes or switches renderer mid-run.
+
+* `window.__CEF_WEBVIEW_CAPABILITIES__` - the raw frozen matrix, injected as a document-start script.
+* `element.capabilities` - the same object, `null` only when the plugin did not inject it.
+* `element.detect()` - resolves the same object; it invokes the `capabilities` command once when injection was missing.
+
+Each entry has `status` (`supported`, `degraded`, `unsupported`), `source` (`platform`, `runtime`, `build`, `config`) and a developer-facing `detail`. Detection tiers are checked in that order and the first tier that can answer wins; the frozen matrix is the single plan for the whole process.
+
+The matrix covers the renderer mode (`native-child` or `offscreen`), multi-window and popup behaviour, zoom and visual zoom, DevTools, scripts, preload isolation, downloads, storage partitions, printing, capture, find-in-page, input routing, IPC and crash reporting.
+
+`Config::offscreen` requires the `offscreen` feature. When it is set without that feature the frozen plan falls back to a native child view: the matrix marks the renderer `degraded`, the element warns once, and the webview still works. `preload` without the `preload` feature behaves the same way: it runs as an initialization script in the guest page's own world, the matrix marks it `degraded`, and the element warns once.
+
 ## Attributes
 
 Read once, when the element is mounted. Unsupported attributes are read and ignored with a console warning.
@@ -39,21 +53,21 @@ Read once, when the element is mounted. Unsupported attributes are read and igno
 | `js` | string | JavaScript evaluated before page scripts on every navigation. |
 | `css` | string | Stylesheet applied on every navigation. |
 | `useragent` | string | User agent for the first navigation. Use `setUserAgent` afterwards. |
-| `preload` | string | Must be a `file:` URL. On CEF with the `preload` feature it runs in the isolated world `dsh-preload` before page scripts; otherwise before page scripts in the page's own world. Never has Node APIs. |
+| `preload` | string | Must be a `file:` URL. On CEF with the `preload` feature it runs in the isolated world `preload` before page scripts; otherwise before page scripts in the page's own world, with a console warning and `degraded` in the capability matrix. Never has Node APIs. |
 | `allowpopups` | boolean | Allows `window.open` and `target="_blank"`; the popup becomes its own native webview. |
 | `nodeintegration` | boolean | Accepted and ignored. CEF has no Node.js integration. |
 | `nodeintegrationinsubframes` | boolean | Accepted and ignored. |
 | `plugins` | boolean | Accepted and ignored. |
 | `httpreferrer` | string | Accepted and ignored. |
 | `disablewebsecurity` | boolean | Accepted and ignored. Immutable after attach. |
-| `partition` | string | Accepted and ignored. Immutable after attach. |
+| `partition` | string | Accepted and ignored; immutable after attach. CEF sessions are process-wide, so per-element partitions are unsupported. |
 | `webpreferences` | string | Accepted and ignored. |
 | `enableblinkfeatures` | string | Accepted and ignored. |
 | `disableblinkfeatures` | string | Accepted and ignored. |
 
 `partition` and `disablewebsecurity` throw a `DOMException` when changed after attach.
 
-With the `preload` feature, `preload` runs in the CEF isolated world `dsh-preload` of the guest frame rather than in the page's own world: it cannot read or set the page's globals, and page scripts cannot see its variables. That separation is the point of the feature, and it affects the guest frame only.
+With the `preload` feature, `preload` runs in the CEF isolated world `preload` of the guest frame rather than in the page's own world: it cannot read or set the page's globals, and page scripts cannot see its variables. That separation is the point of the feature, and it affects the guest frame only.
 
 ## Methods
 
@@ -61,8 +75,8 @@ With the `preload` feature, `preload` runs in the CEF isolated world `dsh-preloa
 
 | Method | Returns | Behavior |
 | --- | --- | --- |
-| `loadURL(url[, options])` | `Promise<void>` | Navigates. Resolves when the navigation is dispatched. |
-| `downloadURL(url[, options])` | `void` | Downloads without navigating. |
+| `loadURL(url[, options])` | `Promise<void>` | Navigates. Resolves when the navigation is dispatched; rejects unsupported options. |
+| `downloadURL(url[, options])` | `Promise<void>` | Starts a guest-side anchor download. `headers` is rejected and no download lifecycle events are emitted. |
 | `getURL()` | `string` | Current top-level URL. |
 | `getTitle()` | `string` | Current page title. |
 | `isLoading()` | `boolean` | |
@@ -73,13 +87,13 @@ With the `preload` feature, `preload` runs in the CEF isolated world `dsh-preloa
 | `reloadIgnoringCache()` | `void` | |
 | `canGoBack()` | `boolean` | |
 | `canGoForward()` | `boolean` | |
-| `canGoToOffset(offset)` | `boolean` | |
-| `clearHistory()` | `void` | Best-effort; guest history length is clamped. |
+| `canGoToOffset(offset)` | `boolean` | Sign-based: negative checks `canGoBack`, positive checks `canGoForward`. |
+| `clearHistory()` | `void` | Unsupported: the call rejects in Rust and the element logs a warning; CEF has no clear-history seam. |
 | `goBack()` | `void` | |
 | `goForward()` | `void` | |
 | `goToIndex(index)` | `void` | |
 | `goToOffset(offset)` | `void` | |
-| `isCrashed()` | `boolean` | Always `false` until a crash signal is available. |
+| `isCrashed()` | `boolean` | Always `false`; CEF renderer termination is not surfaced (`crashReporting` is `unsupported`). |
 
 `loadURL` options:
 
@@ -93,6 +107,8 @@ interface LoadURLOptions {
 }
 ```
 
+All five `loadURL` options are rejected with an error: the CEF runtime exposes no per-navigation seam for referrers, user agents, headers, POST bodies or data-URL base URLs.
+
 `downloadURL` options:
 
 ```ts
@@ -100,6 +116,8 @@ interface DownloadURLOptions {
   headers?: Record<string, string>
 }
 ```
+
+`headers` is unsupported: the element warns and downloads without them; direct Rust calls reject the option.
 
 ### User agent
 
@@ -114,7 +132,7 @@ interface DownloadURLOptions {
 | --- | --- | --- |
 | `insertCSS(css)` | `Promise<string>` | Inserts a stylesheet and resolves with its key. |
 | `removeInsertedCSS(key)` | `Promise<void>` | Removes a stylesheet by key. |
-| `executeJavaScript(code[, userGesture])` | `Promise<any>` | Resolves with the value returned by the code; rejects when the code throws or returns a rejected promise. |
+| `executeJavaScript(code[, userGesture])` | `Promise<any>` | Resolves with the value returned by the code; rejects when the code throws or returns a rejected promise. `userGesture` only focuses the guest; it does not grant Chromium user activation. |
 
 ### DevTools
 
@@ -122,11 +140,11 @@ interface DownloadURLOptions {
 | --- | --- |
 | `openDevTools()` | Opens the CEF devtools window. |
 | `closeDevTools()` | |
-| `isDevToolsOpened()` | |
-| `isDevToolsFocused()` | Always `false`. |
-| `inspectElement(x, y)` | Opens devtools; the inspected target is best-effort. |
-| `inspectSharedWorker()` | Opens devtools; no target selection. |
-| `inspectServiceWorker()` | Opens devtools; no target selection. |
+| `isDevToolsOpened()` | Local state; it follows the element's own open/close calls. |
+| `isDevToolsFocused()` | Always `false` with a one-time warning; CEF does not report devtools focus. |
+| `inspectElement(x, y)` | Opens devtools without selecting a node; target selection is unavailable. |
+| `inspectSharedWorker()` | Unsupported: the call rejects and the element logs a warning. |
+| `inspectServiceWorker()` | Unsupported: the call rejects and the element logs a warning. |
 
 ### Audio
 
@@ -149,7 +167,7 @@ All editing methods run in the guest document and return `void`.
 | Method | Returns | Behavior |
 | --- | --- | --- |
 | `findInPage(text[, options])` | `number` | Starts a search and returns a request id. Results arrive as `found-in-page`. |
-| `stopFindInPage(action)` | `void` | `'clearSelection'`, `'keepSelection'` or `'activateSelection'`. |
+| `stopFindInPage(action)` | `void` | Only `'clearSelection'` is implemented; other actions warn once. |
 
 `findInPage` options: `{ forward?: boolean, findNext?: boolean, matchCase?: boolean }` (defaults: `true`, `false`, `false`).
 
@@ -157,10 +175,10 @@ All editing methods run in the guest document and return `void`.
 
 | Method | Returns | Behavior |
 | --- | --- | --- |
-| `print([options])` | `Promise<void>` | Opens the native print dialog. |
+| `print([options])` | `Promise<void>` | Opens the native print dialog. `options` is unsupported: the element warns and prints with defaults. |
 | `printToPDF(options)` | `Promise<Uint8Array>` | Rejects: no PDF seam in the CEF runtime. |
 
-`print` options: `silent`, `printBackground`, `deviceName`, `color`, `margins` (`marginType`, `top`, `bottom`, `left`, `right`), `landscape`, `scaleFactor`, `pagesPerSheet`, `collate`, `copies`, `pageRanges` (`{ from, to }[]`), `duplexMode`, `dpi` (`horizontal`, `vertical`), `header`, `footer`, `pageSize`, `usePrinterDefaultPageSize`.
+`print` options mirror Electron (`silent`, `printBackground`, `deviceName`, `color`, `margins`, `landscape`, `scaleFactor`, `pagesPerSheet`, `collate`, `copies`, `pageRanges`, `duplexMode`, `dpi`, `header`, `footer`, `pageSize`, `usePrinterDefaultPageSize`), but CEF exposes no per-print seam: passing any of them warns once and prints with defaults.
 
 ### Input and IPC
 
@@ -168,7 +186,7 @@ All editing methods run in the guest document and return `void`.
 | --- | --- | --- |
 | `send(channel, ...args)` | `Promise<void>` | Delivers to the guest `ipcRenderer` shim. |
 | `sendToFrame(frameId, channel, ...args)` | `Promise<void>` | Same, no frame targeting; the main frame receives it. |
-| `sendInputEvent(event)` | `Promise<void>` | Dispatches a synthetic mouse, wheel or keyboard event in the guest. |
+| `sendInputEvent(event)` | `Promise<void>` | Off-screen renderer: native CEF input. Native child view: synthetic DOM events in the guest (`degraded`). |
 
 ### Capture
 
@@ -178,18 +196,18 @@ All editing methods run in the guest document and return `void`.
 
 | Method | Behavior |
 | --- | --- |
-| `setZoomFactor(factor)` | Guest-side zoom via `document.documentElement.style.zoom`. |
+| `setZoomFactor(factor)` | CEF zoom via `Webview::set_zoom`; applies to the guest and survives navigation. |
 | `setZoomLevel(level[, scale])` | `factor = scale ** level`, default `scale` is `1.2`. |
 | `getZoomFactor()` | |
 | `getZoomLevel()` | |
-| `setVisualZoomLevelLimits(min, max)` | No-op; resolves. |
-| `showDefinitionForSelection()` | No-op. |
+| `setVisualZoomLevelLimits(min, max)` | Unsupported: resolves with a one-time warning; CEF has no pinch-zoom limit API. |
+| `showDefinitionForSelection()` | Unsupported: the call rejects and the element logs a warning. |
 
 ### Misc
 
 | Method | Returns |
 | --- | --- |
-| `getWebContentsId()` | `number` |
+| `getWebContentsId()` | `number` | Synthetic id assigned by the plugin; stable for the element's lifetime. |
 
 ## Events
 
@@ -221,9 +239,12 @@ Events are dispatched on the `<webview>` element. Payload fields are copied onto
 | `media-paused` | | guest |
 | `did-navigate-in-page` | `isMainFrame`, `url` | guest |
 | `ipc-message` | `frameId`, `channel`, `args` | guest, from `ipcRenderer.sendToHost` |
+| `new-window` | `url`, `frameName`, `disposition`, `options` | native, only when `allowpopups` is set |
 | `found-in-page` | `result` | guest |
 | `close` | | guest, from `window.close` |
 | `destroyed` | | native |
+
+`new-window` is emitted only when `allowpopups` is set. Its `options` carries `width`, `height`, `x` and `y` when the page requested them; `frameName` is always empty and `disposition` is always `'new-window'`.
 
 Declared but not emitted, because the runtime exposes no seam: `did-fail-load`, `did-redirect-navigation`, `render-process-gone`, `devtools-open-url`, `devtools-search-query`, `devtools-opened`, `devtools-closed`, `devtools-focused`.
 
@@ -242,6 +263,21 @@ The guest runtime installs a `window.ipcRenderer` shim:
 | `sendToHost(channel, ...args)` | Alias of `send`. |
 | `invoke(...)` | Rejects: no guest-to-host command channel. |
 
+## Electron parity
+
+| Electron `<webview>` capability | CEF plugin |
+| --- | --- |
+| Multiple `<webview>` elements | Supported; each element owns an independent child webview. |
+| `allowpopups` / popups | Supported as CEF-owned native windows; the element emits `new-window` with `url` and popup size/position. `event.newGuest` and element-level control of the popup are unavailable (`degraded`). |
+| `setZoomFactor`, `setZoomLevel`, getters | Supported through CEF zoom. |
+| `setVisualZoomLevelLimits` | Unsupported; warns once. |
+| `openDevTools`, `closeDevTools`, `isDevToolsOpened` | Supported. Focus reporting and node inspection are unavailable. |
+| `insertCSS`, `removeInsertedCSS`, `executeJavaScript`, `js`/`css` attributes | Supported. `preload` only runs in the isolated world with the `preload` feature; otherwise it is `degraded` and warns. |
+| `downloadURL` | Supported as a guest-side anchor download; `headers` is rejected and no download lifecycle events are exposed. |
+| `partition` | Unsupported; CEF sessions are process-wide and the attribute is ignored with a warning. |
+| `nodeintegration`, `nodeintegrationinsubframes`, `plugins`, `httpreferrer`, `disablewebsecurity`, `webpreferences`, `enableblinkfeatures`, `disableblinkfeatures` | Unsupported; read and ignored with a warning. |
+| `printToPDF`, `capturePage`, `clearHistory`, `isCrashed`, `inspectSharedWorker`, `inspectServiceWorker`, `showDefinitionForSelection` | Unsupported; calls reject or warn instead of silently degrading. |
+
 ## Rust API
 
 ```rust
@@ -257,7 +293,7 @@ fn highlight(app: tauri::AppHandle) -> tauri::Result<()> {
 }
 ```
 
-`Registry::get` returns a handle with `label`, `inner`, `eval`, `insert_css`, `remove_inserted_css`, `navigate`, `reload`, `open_devtools`, `set_rect`, `set_visible` and `close`.
+`Registry::get` returns a handle with `label`, `inner`, `eval`, `insert_css`, `remove_inserted_css`, `navigate`, `reload`, `open_devtools`, `set_rect`, `set_visible` and `close`. `Registry::capabilities` returns the same frozen matrix the element sees.
 
 Global scripts and styles for every embedded webview:
 
@@ -305,6 +341,10 @@ tauri::Builder::default()
 CEF requires for off-screen browsers. The setting is global, so it must be in
 place before the application starts; the plugin cannot enable it afterwards.
 
+When `Config::offscreen(true)` is used in a build without the `offscreen`
+feature, the plugin keeps working with native child views; the capability
+matrix reports the renderer as `degraded` and the element warns once.
+
 The element keeps the same API. Behind it:
 
 * CEF paints BGRA frames on its UI thread; the plugin keeps the latest frame and
@@ -323,7 +363,7 @@ off for pages that need native-quality scrolling.
 ## How it works
 
 * The plugin registers `element.js` as a Tauri initialization script, so it runs at document start before any page script, including in windows created from `tauri.conf.json`.
-* The element talks to the plugin through Tauri IPC (`plugin:cef-webview|*` commands): `create`, `set_rect`, `set_visible`, `destroy`, `call` and the per-operation commands.
+* The element talks to the plugin through Tauri IPC (`plugin:cef-webview|*` commands): `create`, `set_rect`, `set_visible`, `destroy`, `call`, `capabilities` and the per-operation commands.
 * The plugin injects `guest.js` into every child webview. It reports events the CEF runtime does not surface, applies zoom, mute and editing, and provides the `ipcRenderer` shim.
 * Guest events are batched into a `cef-webview://event/` custom-scheme navigation every 16ms. The plugin cancels that navigation in `on_navigation` and forwards the batch to the application page. The bridge is main-frame only.
 * `js`/`css` from `Config` and from element attributes are registered as CEF initialization scripts, so they apply on every navigation without flashing.

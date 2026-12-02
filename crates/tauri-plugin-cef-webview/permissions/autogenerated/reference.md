@@ -15,6 +15,7 @@ Default permissions for the cef-webview plugin. Allows the frontend to create an
 - `allow-reload`
 - `allow-open-devtools`
 - `allow-call`
+- `allow-capabilities`
 - `allow-frame`
 
 ## Permission Table

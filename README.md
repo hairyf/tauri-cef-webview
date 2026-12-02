@@ -57,7 +57,7 @@ pnpm add -D tauri-cef-webview
 | `js` | string | JavaScript run before page scripts on every navigation. |
 | `css` | string | Stylesheet applied on every navigation. |
 | `useragent` | string | User agent for the first navigation. |
-| `preload` | string | `file:` URL evaluated before page scripts, without Node APIs. |
+| `preload` | string | `file:` URL evaluated before page scripts, without Node APIs. Runs in the isolated world `preload` with the `preload` feature; otherwise it is `degraded` and warns. |
 | `allowpopups` | boolean | Allows `window.open` and `target="_blank"` popups. |
 
 ## Methods
@@ -76,6 +76,7 @@ pnpm add -D tauri-cef-webview
 | `findInPage(text[, options])`, `stopFindInPage(action)` | Guest-side search; emits `found-in-page`. |
 | `setZoomFactor(factor)`, `setZoomLevel(level[, scale])`, `getZoomFactor()`, `getZoomLevel()` | |
 | `print([options])` | Native print dialog. |
+| `detect()` | Resolves the frozen capability matrix; also available as `element.capabilities`. |
 
 ## Events
 
@@ -94,6 +95,7 @@ All events are dispatched on the `<webview>` element, with payload fields copied
 | `console-message` | `level`, `message`, `line`, `sourceId` |
 | `context-menu` | `params` |
 | `ipc-message` | `frameId`, `channel`, `args` |
+| `new-window` | `url`, `frameName`, `disposition`, `options` |
 | `destroyed` | |
 
 ## Documentation
@@ -104,4 +106,5 @@ Full attribute, method, event, option and Rust API reference: [docs/api.md](docs
 
 * The native webview is drawn above the page. CSS `transform`, `opacity`, `border-radius`, `overflow: hidden` clipping and `z-index` stacking do not affect it.
 * The `<webview>` tag name has no hyphen, so it cannot be registered with `customElements.define`. The plugin enhances the element in place.
-* Only the CEF runtime (`tauri-runtime-cef`) is supported.
+* Only the CEF runtime (`tauri-runtime-cef`) is supported. The plugin detects the platform and compiled features once at startup and freezes the result; `element.capabilities` and `detect()` expose it.
+* Storage partitions are process-wide, popups cannot be controlled from the element, and downloads have no lifecycle events. Unsupported calls warn or reject instead of silently degrading.

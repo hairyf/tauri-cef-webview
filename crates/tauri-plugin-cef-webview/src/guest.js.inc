@@ -697,12 +697,9 @@
     go: offset => history.go(offset),
     stop: () => window.stop(),
     reloadIgnoringCache: () => location.reload(),
-    clearHistory: () => {},
     download,
     input,
     mute: setMuted,
     zoom: setZoom,
-    visualZoomLimits: () => {},
-    inspect: () => {},
   }
 })()

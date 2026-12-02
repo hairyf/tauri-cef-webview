@@ -270,6 +270,19 @@ export interface WebviewLoadCommitEvent extends Event {
   isMainFrame: boolean
 }
 
+/** Popup request reported by a page with `allowpopups`. */
+export interface WebviewNewWindowEvent extends Event {
+  url: string
+  frameName: string
+  disposition: string
+  options: {
+    width?: number
+    height?: number
+    x?: number
+    y?: number
+  }
+}
+
 export interface WebviewDidFailLoadEvent extends Event {
   errorCode: number
   errorDescription: string
@@ -361,6 +374,61 @@ export interface WebviewDevtoolsSearchQueryEvent extends Event {
   query: string
 }
 
+/** Detection tiers, in the order each one can decide a capability. */
+export type WebviewCapabilitySource = 'platform' | 'runtime' | 'build' | 'config'
+
+export type WebviewCapabilityStatus = 'supported' | 'degraded' | 'unsupported'
+
+/** One cell of the frozen capability matrix. */
+export interface WebviewCapability {
+  status: WebviewCapabilityStatus
+  /** The detection tier whose answer was used; later tiers are not consulted. */
+  source: WebviewCapabilitySource
+  detail: string
+}
+
+/**
+ * Frozen detection result shared by every `<webview>` on the page.
+ *
+ * The plugin computes it once at application startup (before any page script)
+ * and never re-probes; platform-dependent branches therefore cannot oscillate.
+ * `detected: false` means the matrix fell back to "everything unavailable".
+ */
+export interface WebviewCapabilities {
+  detected: boolean
+  error?: string
+  runtime: {
+    name: string
+    module: string
+    pluginVersion: string
+  } & WebviewCapability
+  platform: {
+    os: string
+    arch: string
+  } & WebviewCapability
+  renderer: {
+    mode: 'native-child' | 'offscreen' | 'unsupported'
+  } & WebviewCapability
+  features: {
+    multipleWindows: WebviewCapability
+    popups: WebviewCapability
+    zoom: WebviewCapability
+    visualZoom: WebviewCapability
+    devtools: WebviewCapability
+    scripts: WebviewCapability
+    preload: WebviewCapability
+    downloads: WebviewCapability
+    storagePartition: WebviewCapability
+    printing: WebviewCapability
+    pdf: WebviewCapability
+    capture: WebviewCapability
+    findInPage: WebviewCapability
+    input: WebviewCapability
+    ipc: WebviewCapability
+    crashReporting: WebviewCapability
+  }
+}
+
 /** DOM events emitted by the `<webview>` element. */
 export interface WebviewElementEventMap {
   'load-commit': WebviewLoadCommitEvent
@@ -386,6 +454,7 @@ export interface WebviewElementEventMap {
   'did-navigate-in-page': WebviewDidNavigateInPageEvent
   'close': Event
   'ipc-message': WebviewIpcMessageEvent
+  'new-window': WebviewNewWindowEvent
   'render-process-gone': WebviewRenderProcessGoneEvent
   'destroyed': Event
   'media-started-playing': Event
@@ -441,6 +510,10 @@ export interface WebviewElement extends HTMLElement, WebviewAttributes {
   readonly label: string
   /** Resolves once the native webview has been created. */
   readonly ready: Promise<WebviewElement>
+  /** Frozen capability matrix, available synchronously when the plugin injected it. */
+  readonly capabilities: WebviewCapabilities | null
+  /** Resolves the same frozen matrix, fetching it once when it was not injected. */
+  detect: () => Promise<WebviewCapabilities>
 
   addEventListener: {
     <K extends keyof WebviewElementEventMap>(
@@ -469,8 +542,8 @@ export interface WebviewElement extends HTMLElement, WebviewAttributes {
 
   /** Loads `url` in the webview. */
   loadURL: (url: string, options?: LoadURLOptions) => Promise<void>
-  /** Downloads `url` without navigating. */
-  downloadURL: (url: string, options?: DownloadURLOptions) => void
+  /** Downloads `url` without navigating. `headers` is rejected by the CEF runtime. */
+  downloadURL: (url: string, options?: DownloadURLOptions) => Promise<void>
   /** Returns the current URL. */
   getURL: () => string
   /** Returns the page title. */
@@ -589,5 +662,5 @@ export interface WebviewElement extends HTMLElement, WebviewAttributes {
   /** @deprecated Use `executeJavaScript`. */
   eval: (js: string) => Promise<void>
   /** @deprecated Use `openDevTools`. */
-  openDevtools: () => Promise<void>
+  openDevtools: () => void
 }

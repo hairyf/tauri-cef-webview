@@ -188,6 +188,45 @@ export interface WebviewAttributes {
   enableblinkfeatures: string;
   disableblinkfeatures: string;
 }
+export interface WebviewCapabilities {
+  detected: boolean;
+  error?: string;
+  runtime: {
+    name: string;
+    module: string;
+    pluginVersion: string;
+  } & WebviewCapability;
+  platform: {
+    os: string;
+    arch: string;
+  } & WebviewCapability;
+  renderer: {
+    mode: 'native-child' | 'offscreen' | 'unsupported';
+  } & WebviewCapability;
+  features: {
+    multipleWindows: WebviewCapability;
+    popups: WebviewCapability;
+    zoom: WebviewCapability;
+    visualZoom: WebviewCapability;
+    devtools: WebviewCapability;
+    scripts: WebviewCapability;
+    preload: WebviewCapability;
+    downloads: WebviewCapability;
+    storagePartition: WebviewCapability;
+    printing: WebviewCapability;
+    pdf: WebviewCapability;
+    capture: WebviewCapability;
+    findInPage: WebviewCapability;
+    input: WebviewCapability;
+    ipc: WebviewCapability;
+    crashReporting: WebviewCapability;
+  };
+}
+export interface WebviewCapability {
+  status: WebviewCapabilityStatus;
+  source: WebviewCapabilitySource;
+  detail: string;
+}
 export interface WebviewConsoleMessageEvent extends Event {
   level: number;
   message: string;
@@ -232,6 +271,8 @@ export interface WebviewDidStartNavigationEvent extends WebviewWillFrameNavigate
 export interface WebviewElement extends HTMLElement, WebviewAttributes {
   readonly label: string;
   readonly ready: Promise<WebviewElement>;
+  readonly capabilities: WebviewCapabilities | null;
+  detect: () => Promise<WebviewCapabilities>;
   addEventListener: {
     <K extends keyof WebviewElementEventMap>(_: K, _: (this: WebviewElement, _: WebviewElementEventMap[K]) => unknown, _?: boolean | AddEventListenerOptions): void;
     (_: string, _: EventListenerOrEventListenerObject, _?: boolean | AddEventListenerOptions): void;
@@ -241,7 +282,7 @@ export interface WebviewElement extends HTMLElement, WebviewAttributes {
     (_: string, _: EventListenerOrEventListenerObject, _?: boolean | EventListenerOptions): void;
   };
   loadURL: (_: string, _?: LoadURLOptions) => Promise<void>;
-  downloadURL: (_: string, _?: DownloadURLOptions) => void;
+  downloadURL: (_: string, _?: DownloadURLOptions) => Promise<void>;
   getURL: () => string;
   getTitle: () => string;
   isLoading: () => boolean;
@@ -310,7 +351,7 @@ export interface WebviewElement extends HTMLElement, WebviewAttributes {
   getWebContentsId: () => number;
   navigate: (_: string) => Promise<void>;
   eval: (_: string) => Promise<void>;
-  openDevtools: () => Promise<void>;
+  openDevtools: () => void;
 }
 export interface WebviewElementEventMap {
   'load-commit': WebviewLoadCommitEvent;
@@ -336,6 +377,7 @@ export interface WebviewElementEventMap {
   'did-navigate-in-page': WebviewDidNavigateInPageEvent;
   'close': Event;
   'ipc-message': WebviewIpcMessageEvent;
+  'new-window': WebviewNewWindowEvent;
   'render-process-gone': WebviewRenderProcessGoneEvent;
   'destroyed': Event;
   'media-started-playing': Event;
@@ -360,6 +402,17 @@ export interface WebviewIpcMessageEvent extends Event {
 export interface WebviewLoadCommitEvent extends Event {
   url: string;
   isMainFrame: boolean;
+}
+export interface WebviewNewWindowEvent extends Event {
+  url: string;
+  frameName: string;
+  disposition: string;
+  options: {
+    width?: number;
+    height?: number;
+    x?: number;
+    y?: number;
+  };
 }
 export interface WebviewPageFaviconUpdatedEvent extends Event {
   favicons: string[];
@@ -431,5 +484,7 @@ export type MenuSourceType = 'none' | 'mouse' | 'keyboard' | 'touch' | 'touchMen
 export type RenderProcessGoneReason = 'clean-exit' | 'abnormal-exit' | 'killed' | 'crashed' | 'oom' | 'launch-failed' | 'integrity-failure';
 export type StopFindInPageAction = 'clearSelection' | 'keepSelection' | 'activateSelection';
 export type UploadData = UploadRawData | UploadFile | UploadBlob;
+export type WebviewCapabilitySource = 'platform' | 'runtime' | 'build' | 'config';
+export type WebviewCapabilityStatus = 'supported' | 'degraded' | 'unsupported';
 export type WebviewInputEvent = MouseInputEvent | MouseWheelInputEvent | KeyboardInputEvent;
 // #endregion

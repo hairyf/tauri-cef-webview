@@ -6,6 +6,7 @@ use tauri::{
 };
 
 use crate::{
+    capabilities::{Capabilities, Status},
     registry::{CefWebview, Registry, SharedState},
     scripts,
 };
@@ -14,7 +15,7 @@ const PLUGIN_EVENT: &str = "cef-webview://event";
 const GUEST_RUNTIME: &str = include_str!("guest.js.inc");
 /// Isolated world every `<webview preload>` file runs in.
 #[cfg(feature = "preload")]
-const PRELOAD_WORLD: &str = "dsh-preload";
+const PRELOAD_WORLD: &str = "preload";
 
 /// Options accepted by the `create` command.
 #[derive(Debug, Default, Deserialize)]
@@ -118,6 +119,24 @@ fn integer_arg(args: &Value, key: &str) -> Result<i64, String> {
 
 fn boolean_arg(args: &Value, key: &str, default: bool) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn reject_navigation_options(options: Option<&Value>) -> Result<(), String> {
+    let Some(options) = options.and_then(Value::as_object) else {
+        return Ok(());
+    };
+    for name in [
+        "httpReferrer",
+        "userAgent",
+        "extraHeaders",
+        "postData",
+        "baseURLForDataURL",
+    ] {
+        if options.get(name).is_some_and(|value| !value.is_null()) {
+            return Err(format!("loadURL: `{name}` is not supported by the CEF runtime"));
+        }
+    }
+    Ok(())
 }
 
 /// Attaches the off-screen renderer when the plugin asks for it.
@@ -259,6 +278,15 @@ fn forward_guest_events<R: Runtime>(
     }
 }
 
+/// Returns the frozen capability matrix detected when the plugin was initialized.
+#[tauri::command]
+pub async fn capabilities<R: Runtime>(
+    _caller: Webview<R>,
+    registry: State<'_, Registry<R>>,
+) -> Result<Capabilities, String> {
+    Ok(registry.capabilities().clone())
+}
+
 /// Creates (or re-attaches) a child webview inside the caller's window.
 #[tauri::command]
 pub async fn create<R: Runtime>(
@@ -279,6 +307,13 @@ pub async fn create<R: Runtime>(
     // inside one could otherwise ask for another level of nesting.
     if registry.is_child(caller.label()) {
         return Err("cef-webview: cannot create a webview from a child webview".into());
+    }
+    let capabilities = registry.capabilities();
+    if capabilities.platform.capability.status != Status::Supported {
+        return Err(format!(
+            "cef-webview: <webview> is not supported on this platform: {}",
+            capabilities.platform.capability.detail
+        ));
     }
     let CreateOptions {
         user_agent,
@@ -324,12 +359,6 @@ pub async fn create<R: Runtime>(
     let parsed = url
         .parse::<Url>()
         .map_err(|cause| format!("invalid url `{url}`: {cause}"))?;
-
-    if registry.config().offscreen && !cfg!(feature = "offscreen") {
-        return Err(
-            "cef-webview: the `offscreen` config requires the `offscreen` feature".to_string(),
-        );
-    }
 
     let mut builder = WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed))
         .position(LogicalPosition::new(x, y))
@@ -377,12 +406,33 @@ pub async fn create<R: Runtime>(
     };
 
     let allow_popups = allow_popups.unwrap_or(false);
-    builder = builder.on_new_window(move |_url, _features| {
-        if allow_popups {
-            NewWindowResponse::Allow
-        } else {
-            NewWindowResponse::Deny
+    let popup_emitter = caller.clone();
+    let popup_label = label.clone();
+    builder = builder.on_new_window(move |url, features| {
+        if !allow_popups {
+            return NewWindowResponse::Deny;
         }
+        let mut options = serde_json::Map::new();
+        if let Some(size) = features.size() {
+            options.insert("width".into(), json!(size.width));
+            options.insert("height".into(), json!(size.height));
+        }
+        if let Some(position) = features.position() {
+            options.insert("x".into(), json!(position.x));
+            options.insert("y".into(), json!(position.y));
+        }
+        emit_event(
+            &popup_emitter,
+            &popup_label,
+            "new-window",
+            json!({
+                "url": url.to_string(),
+                "frameName": "",
+                "disposition": "new-window",
+                "options": options,
+            }),
+        );
+        NewWindowResponse::Allow
     });
 
     let nav_state = state.clone();
@@ -695,13 +745,7 @@ pub async fn call<R: Runtime>(
     match method.as_str() {
         "loadURL" | "navigate" => {
             let url = string_arg(&args, "url")?;
-            if args
-                .get("options")
-                .and_then(|options| options.get("postData"))
-                .is_some()
-            {
-                return Err("loadURL: `postData` is not supported".to_string());
-            }
+            reject_navigation_options(args.get("options"))?;
             webview.navigate(&url)?;
             state.update(|state| {
                 state.url = url;
@@ -711,6 +755,15 @@ pub async fn call<R: Runtime>(
         }
         "downloadURL" => {
             let url = string_arg(&args, "url")?;
+            if args
+                .get("options")
+                .and_then(|options| options.get("headers"))
+                .is_some_and(|headers| !headers.is_null())
+            {
+                return Err(
+                    "downloadURL: `headers` is not supported by the CEF runtime".to_string(),
+                );
+            }
             guest(
                 &webview,
                 format!("window.__cefWebview.download({})", js_string(&url)),
@@ -733,8 +786,7 @@ pub async fn call<R: Runtime>(
             Ok(Value::Null)
         }
         "clearHistory" => {
-            guest(&webview, "window.__cefWebview.clearHistory()".to_string())?;
-            Ok(Value::Null)
+            Err("clearHistory is not supported by the CEF runtime".to_string())
         }
         "goBack" => {
             webview.inner().go_back().map_err(error)?;
@@ -795,10 +847,14 @@ pub async fn call<R: Runtime>(
         "isDevToolsOpened" => Ok(json!(webview.inner().is_devtools_open())),
         "inspectElement" => {
             webview.inner().open_devtools();
-            guest(&webview, "window.__cefWebview.inspect()".to_string())?;
             Ok(Value::Null)
         }
-        "inspectSharedWorker" | "inspectServiceWorker" => Ok(Value::Null),
+        "inspectSharedWorker" => {
+            Err("inspectSharedWorker is not supported by the CEF runtime".to_string())
+        }
+        "inspectServiceWorker" => {
+            Err("inspectServiceWorker is not supported by the CEF runtime".to_string())
+        }
         "setAudioMuted" => {
             let muted = boolean_arg(&args, "muted", false);
             state.update(|state| {
@@ -838,6 +894,12 @@ pub async fn call<R: Runtime>(
             Ok(Value::Null)
         }
         "print" => {
+            if args
+                .get("options")
+                .is_some_and(|options| !options.is_null())
+            {
+                return Err("print: options are not supported by the CEF runtime".to_string());
+            }
             #[cfg(desktop)]
             webview.inner().print().map_err(error)?;
             #[cfg(not(desktop))]
@@ -888,13 +950,11 @@ pub async fn call<R: Runtime>(
             Ok(Value::Null)
         }
         "setVisualZoomLevelLimits" => {
-            guest(
-                &webview,
-                "window.__cefWebview.visualZoomLimits()".to_string(),
-            )?;
-            Ok(Value::Null)
+            Err("setVisualZoomLevelLimits is not supported by the CEF runtime".to_string())
         }
-        "showDefinitionForSelection" => Ok(Value::Null),
+        "showDefinitionForSelection" => {
+            Err("showDefinitionForSelection is not supported by the CEF runtime".to_string())
+        }
         "getURL" => Ok(json!(state.snapshot().url)),
         "getTitle" => Ok(json!(state.snapshot().title)),
         "isLoading" => Ok(json!(state.snapshot().loading)),

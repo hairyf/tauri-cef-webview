@@ -12,5 +12,6 @@ permissions = [
   "allow-reload",
   "allow-open-devtools",
   "allow-call",
+  "allow-capabilities",
   "allow-frame",
 ]

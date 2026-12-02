@@ -21,7 +21,7 @@ offscreen = [
   "dep:tauri-runtime",
   "dep:tauri-runtime-cef"
 ]
-# Runs `<webview preload>` files in the CEF isolated world `dsh-preload` instead
+# Runs `<webview preload>` files in the CEF isolated world `preload` instead
 # of the guest page's own world. Needs the CEF runtime and CEF binaries at build
 # time.
 preload = [
