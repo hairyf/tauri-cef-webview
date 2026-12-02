@@ -12,6 +12,9 @@ use crate::{
 
 const PLUGIN_EVENT: &str = "cef-webview://event";
 const GUEST_RUNTIME: &str = include_str!("guest.js.inc");
+/// Isolated world every `<webview preload>` file runs in.
+#[cfg(feature = "preload")]
+const PRELOAD_WORLD: &str = "dsh-preload";
 
 /// Options accepted by the `create` command.
 #[derive(Debug, Default, Deserialize)]
@@ -170,6 +173,58 @@ fn read_preload(preload: &str) -> Result<String, String> {
         .map_err(|cause| format!("failed to read `{}`: {cause}", path.display()))
 }
 
+/// Whether the builder records CEF attributes, i.e. whether this app runs CEF.
+#[cfg(feature = "preload")]
+fn is_cef<R: Runtime>(builder: &mut WebviewBuilder<R>) -> bool {
+    let attributes: &mut dyn std::any::Any = builder.runtime_specific_attributes_mut();
+    if attributes
+        .downcast_mut::<tauri_runtime_cef::CefWebviewAttributes>()
+        .is_some()
+    {
+        return true;
+    }
+    attributes
+        .downcast_mut::<tauri_runtime::dynamic::DynWebviewAttributes>()
+        .and_then(|attributes| {
+            attributes.get_or_default::<tauri_runtime_cef::CefWebviewAttributes>()
+        })
+        .is_some()
+}
+
+/// Registers a preload as a document-start script of [`PRELOAD_WORLD`].
+///
+/// `WebviewBuilder::initialization_script` carries no world, so the preload
+/// would share the page's own context. The CEF DevTools protocol is the seam
+/// that can run it in an isolated world; `runImmediately` also covers the
+/// document that is already loaded.
+#[cfg(feature = "preload")]
+fn register_isolated_preload<R: Runtime>(webview: &Webview<R>, source: String) {
+    use cef::{ImplBrowser, ImplBrowserHost};
+
+    let _ = webview.with_webview(move |platform| {
+        let Some(native) = platform.downcast_ref::<tauri_runtime_cef::Webview>() else {
+            return;
+        };
+        let Some(host) = native.browser().host() else {
+            return;
+        };
+        let Ok(id) = tauri_runtime_cef::allocate_devtools_message_id() else {
+            return;
+        };
+        let message = json!({
+            "id": id,
+            "method": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {
+                "source": source,
+                "worldName": PRELOAD_WORLD,
+                "runImmediately": true,
+            },
+        })
+        .to_string();
+        let _ = host.send_dev_tools_message(Some(message.as_bytes()));
+    });
+}
+
 /// Forwards the events batched by the guest runtime and cancels the bridge navigation.
 fn forward_guest_events<R: Runtime>(
     webview: &Webview<R>,
@@ -285,8 +340,17 @@ pub async fn create<R: Runtime>(
         builder = builder.user_agent(user_agent);
     }
 
-    if let Some(preload) = &preload {
-        builder = builder.initialization_script(read_preload(preload)?);
+    // A preload runs in an isolated world, so it is not a builder script: the
+    // CEF DevTools protocol registers it with a world name after creation.
+    let preload_source = preload.as_deref().map(read_preload).transpose()?;
+    #[cfg(feature = "preload")]
+    let isolated_preload = preload_source.is_some() && is_cef(&mut builder);
+    #[cfg(not(feature = "preload"))]
+    let isolated_preload = false;
+    if !isolated_preload {
+        if let Some(source) = &preload_source {
+            builder = builder.initialization_script(source.clone());
+        }
     }
 
     for script in registry.config().js.iter() {
@@ -477,6 +541,12 @@ pub async fn create<R: Runtime>(
         }
     };
     set_frame_rate(&webview, offscreen);
+    #[cfg(feature = "preload")]
+    if isolated_preload {
+        if let Some(source) = preload_source {
+            register_isolated_preload(&webview, source);
+        }
+    }
     registry.insert(&label, webview);
     registry.unmark_child(&label);
 

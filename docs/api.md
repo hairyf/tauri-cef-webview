@@ -39,7 +39,7 @@ Read once, when the element is mounted. Unsupported attributes are read and igno
 | `js` | string | JavaScript evaluated before page scripts on every navigation. |
 | `css` | string | Stylesheet applied on every navigation. |
 | `useragent` | string | User agent for the first navigation. Use `setUserAgent` afterwards. |
-| `preload` | string | Must be a `file:` URL. Evaluated before page scripts, without Node APIs. |
+| `preload` | string | Must be a `file:` URL. On CEF with the `preload` feature it runs in the isolated world `dsh-preload` before page scripts; otherwise before page scripts in the page's own world. Never has Node APIs. |
 | `allowpopups` | boolean | Allows `window.open` and `target="_blank"`; the popup becomes its own native webview. |
 | `nodeintegration` | boolean | Accepted and ignored. CEF has no Node.js integration. |
 | `nodeintegrationinsubframes` | boolean | Accepted and ignored. |
@@ -52,6 +52,8 @@ Read once, when the element is mounted. Unsupported attributes are read and igno
 | `disableblinkfeatures` | string | Accepted and ignored. |
 
 `partition` and `disablewebsecurity` throw a `DOMException` when changed after attach.
+
+With the `preload` feature, `preload` runs in the CEF isolated world `dsh-preload` of the guest frame rather than in the page's own world: it cannot read or set the page's globals, and page scripts cannot see its variables. That separation is the point of the feature, and it affects the guest frame only.
 
 ## Methods
 
